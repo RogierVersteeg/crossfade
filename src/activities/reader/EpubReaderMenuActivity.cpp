@@ -104,6 +104,12 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
   }
   items.push_back({MenuAction::DELETE_CACHE, StrId::STR_DELETE_CACHE});
   items.push_back({MenuAction::TEXT_SETTINGS, StrId::STR_TEXT_SETTINGS});
+  // CrossFade: manual finished flag and (opt-in) reading stats.
+  items.push_back({MenuAction::TOGGLE_FINISHED,
+                   crossfadeBookFinished ? StrId::STR_MARK_UNFINISHED : StrId::STR_MARK_FINISHED});
+  if (SETTINGS.shouldTrackReadingStats()) {
+    items.push_back({MenuAction::READING_STATS, StrId::STR_READING_STATS});
+  }
 }
 
 void EpubReaderMenuActivity::toggleBluetooth() {

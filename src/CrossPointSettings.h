@@ -9,6 +9,7 @@
 #include <VectorFontSupport.h>
 
 #include <cstdint>
+#include <string>
 
 #include "util/HomeButtonInput.h"
 #include "util/PowerButtonInput.h"
@@ -207,7 +208,21 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   };
 
   // UI Theme
-  enum UI_THEME { CLASSIC = 0, LYRA = 1, LYRA_3_COVERS = 2, ROUNDEDRAFF = 3, COVER_GRID = 4 };
+  // CrossFade: LYRA_CAROUSEL sits before COVER_GRID so homeThemeValues() can still drop the
+  // PSRAM-only Cover Grid entry from the end of the list.
+  enum UI_THEME { CLASSIC = 0, LYRA = 1, LYRA_3_COVERS = 2, ROUNDEDRAFF = 3, LYRA_CAROUSEL = 4, COVER_GRID = 5 };
+
+  // CrossFade: Browse Books view -- stock file list, paginated cover grid, or flat title+author list
+  enum FILE_BROWSER_VIEW {
+    FILE_BROWSER_LIST = 0,
+    FILE_BROWSER_COVERS = 1,
+    FILE_BROWSER_TITLES = 2,
+    FILE_BROWSER_VIEW_COUNT
+  };
+  // CrossFade: Recent Books view -- flat list (stock) or paginated cover grid
+  enum RECENT_BOOKS_VIEW { RECENT_BOOKS_LIST = 0, RECENT_BOOKS_COVERS = 1, RECENT_BOOKS_VIEW_COUNT };
+  // CrossFade: cover grid paging axis -- Vertical (side Up/Down) or Horizontal (front Left/Right)
+  enum COVER_GRID_DIRECTION { COVER_GRID_VERTICAL = 0, COVER_GRID_HORIZONTAL = 1, COVER_GRID_DIRECTION_COUNT };
 
   // Image rendering in EPUB reader. IMAGES_DISPLAY_BW lays images out like
   // IMAGES_DISPLAY but draws them as a B/W dither, so image pages skip the
@@ -403,6 +418,34 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t libraryUseMetadata = 1;
   // Library Recent tab lists only opened books, without the by-arrival list below them (0 = off, 1 = on)
   uint8_t libraryRecentOpenedOnly = 0;
+
+  // ---- CrossFade settings (keep together: one block to carry across upstream updates) ----
+  // Device name reported to companion services (KOReader sync "device"). Empty or too short
+  // means the hardware-based default, see getEffectiveDeviceName().
+  static constexpr uint8_t MIN_DEVICE_NAME_LENGTH = 2;
+  static constexpr uint8_t MAX_DEVICE_NAME_LENGTH = 20;
+  char deviceName[MAX_DEVICE_NAME_LENGTH + 1] = "";
+  uint8_t fileBrowserView = FILE_BROWSER_LIST;
+  uint8_t recentBooksView = RECENT_BOOKS_LIST;
+  // Collapse books sharing a series into one entry in the Covers/Titles views (0 = off, 1 = on)
+  uint8_t groupBySeries = 0;
+  // With groupBySeries: open Browse Books inside the last-read book's series (1) or above it (0)
+  uint8_t browseBooksStartInSeries = 1;
+  uint8_t coverGridDirection = COVER_GRID_VERTICAL;
+  // Reading-progress indicator on Recent Books covers (0 = off, 1 = on)
+  uint8_t showCoverProgress = 1;
+  // Show the pinned book as its own entry on the Home screen (0 = off, 1 = on)
+  uint8_t pinBookToHome = 0;
+  // Hide the bottom button-hint labels (0 = shown, 1 = hidden)
+  uint8_t hideButtonHints = 0;
+  // Track per-book/global reading time and pace (0 = off, 1 = on); millis()-based, no RTC needed
+  uint8_t trackReadingStats = 0;
+
+  bool shouldTrackReadingStats() const { return trackReadingStats != 0; }
+  static bool isValidDeviceName(const std::string& name);
+  static std::string getDefaultDeviceName();
+  std::string getEffectiveDeviceName() const;
+  // ---- end CrossFade settings ----
   // Remove a book from the Recent Books list when its End-of-Book screen is reached (0 = off, 1 = on)
   uint8_t removeReadBooksFromRecents = 0;
   // Move epub to /Read/ folder on SD card when finished (0 = disabled, 1 = enabled)

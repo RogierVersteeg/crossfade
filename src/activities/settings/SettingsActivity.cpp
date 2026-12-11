@@ -25,6 +25,7 @@
 #include "KOReaderSettingsActivity.h"
 #include "KeyboardLayoutsActivity.h"
 #include "LanguageSelectActivity.h"
+#include "LibraryIndexRebuildActivity.h"
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
@@ -36,6 +37,7 @@
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
@@ -54,6 +56,8 @@ bool showOnDevice(const SettingInfo& setting) {
   if (setting.valuePtr == &CrossPointSettings::fadingFix && !CrossPointSettings::fadingFixSupported()) return false;
   // Merged into the Text Settings screen.
   if (setting.category == StrId::STR_CAT_READER && setting.inTextSettings) return false;
+  // CrossFade: meaningless with series grouping off.
+  if (setting.valuePtr == &CrossPointSettings::browseBooksStartInSeries && !SETTINGS.groupBySeries) return false;
   if (setting.valuePtr == &CrossPointSettings::pwrBtnFootnoteBack &&
       SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::FOOTNOTES &&
       !(CrossPointSettings::hasPowerDoubleClick() && SETTINGS.doublePwrBtn == CrossPointSettings::FOOTNOTES)) {
@@ -69,6 +73,17 @@ SettingsSection sectionFor(const SettingInfo& setting) {
       setting.valuePtr == &CrossPointSettings::libraryRecentOpenedOnly ||
       setting.valuePtr == &CrossPointSettings::removeReadBooksFromRecents ||
       setting.valuePtr == &CrossPointSettings::moveFinishedToReadFolder) {
+    return SettingsSection::Library;
+  }
+  // CrossFade: browsing/library options live in the Library section.
+  if (setting.valuePtr == &CrossPointSettings::fileBrowserView ||
+      setting.valuePtr == &CrossPointSettings::recentBooksView ||
+      setting.valuePtr == &CrossPointSettings::groupBySeries ||
+      setting.valuePtr == &CrossPointSettings::browseBooksStartInSeries ||
+      setting.valuePtr == &CrossPointSettings::coverGridDirection ||
+      setting.valuePtr == &CrossPointSettings::showCoverProgress ||
+      setting.valuePtr == &CrossPointSettings::pinBookToHome ||
+      setting.valuePtr == &CrossPointSettings::trackReadingStats) {
     return SettingsSection::Library;
   }
   if (setting.valuePtr == &CrossPointSettings::sleepTimeoutMinutes) return SettingsSection::Display;
@@ -193,6 +208,8 @@ void SettingsActivity::rebuildSettings() {
   addAction(SettingsSection::Reader, StrId::STR_CLEAR_READING_CACHE, SettingAction::ClearCache);
 
   addAction(SettingsSection::Library, StrId::STR_LIBRARY_REBUILD, SettingAction::RefreshLibrary);
+  // CrossFade: index behind the Covers/Titles views (series grouping, cover thumbnails).
+  addAction(SettingsSection::Library, StrId::STR_REBUILD_LIBRARY_INDEX, SettingAction::RebuildLibraryIndex);
 
   addAction(SettingsSection::Network, StrId::STR_WIFI_NETWORKS, SettingAction::Network);
   if (bleturner::status().compiledIn) {
@@ -300,6 +317,11 @@ void SettingsActivity::toggleSelectedSetting() {
 
   if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
     openSleepTimeoutPicker();
+    return;
+  }
+
+  if (setting.nameId == StrId::STR_DEVICE_NAME) {
+    openDeviceNameEditor();
     return;
   }
 
@@ -451,6 +473,9 @@ void SettingsActivity::toggleSelectedSetting() {
       }
       case SettingAction::ClearCache:
         startActivityForResult(std::make_unique<ClearCacheActivity>(renderer, mappedInput), resultHandler);
+        break;
+      case SettingAction::RebuildLibraryIndex:
+        startActivityForResult(std::make_unique<LibraryIndexRebuildActivity>(renderer, mappedInput), resultHandler);
         break;
       case SettingAction::RefreshLibrary: {
         // Blocking, like the Library screen's own rebuild: the walk needs the
@@ -605,6 +630,25 @@ void SettingsActivity::syncQuickResumeTimeoutForSleepScreen(bool sleepScreenChan
   }
 }
 
+void SettingsActivity::openDeviceNameEditor() {
+  // Prefilled with the effective (fallback-resolved) name so an unset device shows its hardware
+  // default as a starting point. A save shorter than MIN_DEVICE_NAME_LENGTH just means
+  // getEffectiveDeviceName() keeps falling back to the default.
+  startActivityForResult(std::make_unique<KeyboardEntryActivity>(
+                             renderer, mappedInput, tr(STR_DEVICE_NAME), SETTINGS.getEffectiveDeviceName(),
+                             CrossPointSettings::MAX_DEVICE_NAME_LENGTH, InputType::Text),
+                         [this](const ActivityResult& result) {
+                           if (!result.isCancelled) {
+                             const auto& kb = std::get<KeyboardResult>(result.data);
+                             strncpy(SETTINGS.deviceName, kb.text.c_str(), sizeof(SETTINGS.deviceName) - 1);
+                             SETTINGS.deviceName[sizeof(SETTINGS.deviceName) - 1] = '\0';
+                             SETTINGS.saveToFile();
+                             rebuildSettings();
+                           }
+                           requestUpdate();
+                         });
+}
+
 void SettingsActivity::openSleepTimeoutPicker() {
   startActivityForResult(
       std::make_unique<IntervalSelectionActivity>(
@@ -644,6 +688,9 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
       return I18N.get(enumLabels[value]);
     }
     return "";
+  }
+  if (setting.nameId == StrId::STR_DEVICE_NAME) {
+    return SETTINGS.getEffectiveDeviceName();
   }
   if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
     if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
@@ -704,7 +751,8 @@ void SettingsActivity::drawFooter() {
   const int selected = nav.selected;
   const bool picker =
       selected >= 0 && selected < static_cast<int>(settings.size()) &&
-      (settings[selected].type == SettingType::ACTION || settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
+      (settings[selected].type == SettingType::ACTION || settings[selected].nameId == StrId::STR_TIME_TO_SLEEP ||
+       settings[selected].nameId == StrId::STR_DEVICE_NAME);
   const auto labels =
       mappedInput.mapLabels(tr(STR_BACK), picker ? tr(STR_SELECT) : tr(STR_TOGGLE), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

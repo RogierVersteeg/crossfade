@@ -531,7 +531,8 @@ void BaseTheme::drawSubHeader(const GfxRenderer& renderer, Rect rect, const char
 // TODO: Refactor method to make it cleaner, split into smaller methods
 void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                                     const int selectorIndex, bool& coverRendered, bool& coverBufferStored,
-                                    bool& bufferRestored, std::function<bool()> storeCoverBuffer, int) const {
+                                    bool& bufferRestored, std::function<bool()> storeCoverBuffer,
+                                    const int progress) const {
   const bool hasContinueReading = !recentBooks.empty();
   const bool bookSelected = hasContinueReading && selectorIndex == 0;
 
@@ -771,6 +772,25 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
       y += hintLine;
     }
   }
+
+  // Classic has zero slack below the cover (homeCoverHeight == homeCoverTileHeight -- see
+  // BaseMetrics), unlike every other theme, so it gets a different treatment: a vertical line in
+  // the (large, aspect-ratio-driven) margin beside the cover, filled bottom-up, instead of a
+  // horizontal bar under it. Drawn unconditionally on every render (not cached behind
+  // coverRendered/bufferRestored) since it's a fixed-position side element, not tied to the cover
+  // bitmap load -- simplest way to stay correct across this function's several cache paths.
+  if (hasContinueReading && progress >= 0) {
+    const float progressPercent = static_cast<float>(progress);
+    constexpr int kLineWidth = 6;
+    constexpr int kLineGap = 14;
+    const int lineX = bookX - kLineGap - kLineWidth;
+    const float clamped = std::clamp(progressPercent, 0.0f, 100.0f);
+    const int filledHeight = std::clamp(static_cast<int>((clamped / 100.0f) * bookHeight), 0, bookHeight);
+    renderer.drawRect(lineX, bookY, kLineWidth, bookHeight, true);
+    if (filledHeight > 0) {
+      renderer.fillRect(lineX, bookY + (bookHeight - filledHeight), kLineWidth, filledHeight, true);
+    }
+  }
 }
 
 int BaseTheme::getMenuRowHeight(const GfxRenderer&) const { return UITheme::getInstance().getMetrics().menuRowHeight; }
@@ -802,6 +822,13 @@ void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     // Invert text when the tile is selected, to contrast with the filled background
     renderer.drawText(UI_10_FONT_ID, textX, textY, label, selectedIndex != i);
   }
+}
+
+int BaseTheme::getMenuBottomEdge(const GfxRenderer&, const int menuTop, const int itemCount) const {
+  if (itemCount <= 0) return menuTop;
+  // Mirrors drawButtonMenu's tileY formula above (extra verticalSpacing offset included).
+  const auto& m = BaseMetrics::values;
+  return m.verticalSpacing + menuTop + (itemCount - 1) * (m.menuRowHeight + m.menuSpacing) + m.menuRowHeight;
 }
 
 Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) const {

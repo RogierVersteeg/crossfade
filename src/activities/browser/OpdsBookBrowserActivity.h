@@ -20,7 +20,10 @@ struct DetailsSpec;
  */
 class OpdsBookBrowserActivity final : public CatalogActivity {
  public:
-  explicit OpdsBookBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, OpdsServer server);
+  // hasParentActivity: true when pushed onto a caller to pop back to (the OPDS server picker);
+  // false when reached top-level. Decides finish() vs onGoHome() at the catalog root.
+  explicit OpdsBookBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, OpdsServer server,
+                                   bool hasParentActivity = false);
 
   void onEnter() override;
   void onExit() override;
@@ -77,6 +80,7 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   std::string searchTemplateBase;
 
   OpdsServer server;  // Copied at construction — safe even if the store changes during browsing
+  const bool hasParentActivity;
 
   // All OPDS network orchestration (feed fetch, 401 auth, token refresh,
   // indirect acquisition, OpenSearch, publication docs) lives in the SDK
@@ -133,6 +137,8 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   void releaseEntries();
   void navigateToEntry(const OpdsEntry& entry);
   void navigateBack();
+  // CrossFade: pops to the caller when there is one (hasParentActivity), otherwise goes Home.
+  void goBackOrHome();
   void downloadBook(const OpdsEntry& book);
   void openPublicationDetail(const OpdsEntry& entry);
   static void fillDetailInfo(const OpdsPublication& publication, DetailsSpec& spec);

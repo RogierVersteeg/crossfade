@@ -252,7 +252,8 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
   }
   doc["progress"] = progress.progress;
   doc["percentage"] = progress.percentage;
-  doc["device"] = DEVICE_NAME;
+  // CrossFade: callers may set progress.device (user-configurable device name).
+  doc["device"] = progress.device.empty() ? DEVICE_NAME : progress.device;
   doc["device_id"] = DEVICE_ID;
   if (progress.position.has_value() && KOREADER_STORE.supportsRichProgress()) {
     // Enhanced position is opt-in by server type; strict KOSync never receives it.

@@ -16,8 +16,10 @@
 #include "components/CoverGridHomeUi.h"
 #include "components/themes/BaseTheme.h"
 #include "components/themes/lyra/Lyra3CoversTheme.h"
+#include "components/themes/lyra/LyraCarouselTheme.h"
 #include "components/themes/lyra/LyraTheme.h"
 #include "components/themes/roundedraff/RoundedRaffTheme.h"
+#include "fontIds.h"
 
 UITheme UITheme::instance;
 
@@ -69,20 +71,27 @@ void UITheme::setTheme(CrossPointSettings::UI_THEME type) {
       currentTheme = std::make_unique<Lyra3CoversTheme>();
       currentMetrics = &Lyra3CoversMetrics::values;
       break;
+    case CrossPointSettings::UI_THEME::LYRA_CAROUSEL:
+      LOG_DBG("UI", "Using Lyra Carousel theme");
+      currentTheme = std::make_unique<LyraCarouselTheme>();
+      currentMetrics = &LyraCarouselMetrics::values;
+      break;
   }
   metricsValid = false;
 }
 
 const ThemeMetrics& UITheme::getMetrics() const {
   // hasTouch() can flip once touch init completes after static construction, so the
-  // cached copy is refreshed when the flag differs instead of copying the struct per call.
-  const bool touch = gpio.hasTouch();
-  if (!metricsValid || touch != metricsForTouch) {
+  // cached copy is refreshed when the flag (or the hideButtonHints setting) differs instead of
+  // copying the struct per call. A touch panel already makes the hint labels redundant, and
+  // hideButtonHints lets a non-touch user opt into the same reclaimed space.
+  const bool hideHints = gpio.hasTouch() || SETTINGS.hideButtonHints;
+  if (!metricsValid || hideHints != metricsHintsHidden) {
     adjustedMetrics = *currentMetrics;
-    if (touch) {
+    if (hideHints) {
       adjustedMetrics.buttonHintsHeight = 0;
     }
-    metricsForTouch = touch;
+    metricsHintsHidden = hideHints;
     metricsValid = true;
   }
   return adjustedMetrics;
@@ -147,6 +156,14 @@ std::string UITheme::getCoverThumbPath(std::string coverBmpPath, int coverHeight
   return coverBmpPath;
 }
 
+std::string UITheme::getCoverThumbPath(std::string coverBmpPath, int width, int height) {
+  size_t pos = coverBmpPath.find("[HEIGHT]", 0);
+  if (pos != std::string::npos) {
+    coverBmpPath.replace(pos, 8, std::to_string(width) + "x" + std::to_string(height));
+  }
+  return coverBmpPath;
+}
+
 UIIcon UITheme::getFileIcon(const std::string& filename) {
   if (filename.back() == '/') {
     return Folder;
@@ -171,6 +188,24 @@ int UITheme::getStatusBarHeight() {
   // reserved height does not depend on whether an RTC is present.
   return (sb.textLaneVisible(true) ? (metrics.statusBarVerticalMargin) : 0) +
          (sb.showsProgressBar() ? (sb.progressBarHeightPx + metrics.progressBarMarginTop) : 0);
+}
+
+void UITheme::drawPageIndicator(const GfxRenderer& renderer, const int bottomInset, const int currentPage,
+                                const int totalPages) {
+  if (totalPages <= 1) {
+    return;
+  }
+  const std::string text = std::to_string(currentPage) + "/" + std::to_string(totalPages);
+  const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, text.c_str());
+  const int lineHeight = renderer.getLineHeight(SMALL_FONT_ID);
+
+  constexpr int margin = 4;
+  constexpr int haloPad = 2;
+  const int x = renderer.getScreenWidth() - textWidth - margin;
+  const int y = renderer.getScreenHeight() - bottomInset - lineHeight - margin;
+
+  renderer.fillRect(x - haloPad, y - haloPad, textWidth + haloPad * 2, lineHeight + haloPad * 2, false);
+  renderer.drawText(SMALL_FONT_ID, x, y, text.c_str());
 }
 
 int UITheme::getProgressBarHeight() {

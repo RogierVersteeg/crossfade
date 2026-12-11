@@ -22,8 +22,10 @@
 #include "HapticFeedback.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
+#include "PinnedBookStore.h"
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
+#include "components/themes/lyra/LyraCarouselTheme.h"
 #include "fontIds.h"
 #include "util/BookProgress.h"
 
@@ -35,26 +37,38 @@ int HomeActivity::getMenuItemCount() const {
   if (slotItem() != HomeMenuItem::NONE) {
     count++;
   }
+  if (pinnedBookVisible) {
+    count++;
+  }
   return count;
 }
 
-void HomeActivity::loadRecentBooks(int maxBooks) {
+void HomeActivity::loadRecentBooks(int maxBooks, const std::string& excludePath) {
   recentBooks.clear();
   const auto& books = RECENT_BOOKS.getBooks();
   recentBooks.reserve(coverGridUi ? maxBooks : std::min(static_cast<int>(books.size()), maxBooks));
 
+  // CrossFade: the pinned book (if visible) gets its own Home entry and stays put regardless of
+  // reading activity, so it's excluded here to keep "most recently read" reflecting whatever book
+  // was actually most recent besides it -- unless it's the only book, in which case it appears in
+  // both places rather than leaving Continue Reading empty.
+  bool excludedAny = false;
   for (const RecentBook& book : books) {
-    // Limit to maximum number of recent books
-    if (recentBooks.size() >= maxBooks) {
-      break;
-    }
-
-    // Skip if file no longer exists
-    if (RecentBooksStore::isMissing(book)) {
+    if (!excludePath.empty() && book.path == excludePath) {
+      excludedAny = true;
       continue;
     }
-
+    if (RecentBooksStore::isMissing(book)) continue;
+    if (static_cast<int>(recentBooks.size()) >= maxBooks) break;
     recentBooks.push_back(book);
+  }
+
+  if (recentBooks.empty() && excludedAny) {
+    for (const RecentBook& book : books) {
+      if (RecentBooksStore::isMissing(book)) continue;
+      if (static_cast<int>(recentBooks.size()) >= maxBooks) break;
+      recentBooks.push_back(book);
+    }
   }
 }
 
@@ -166,6 +180,13 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
   bool showingLoading = false;
   Rect popupRect;
 
+  // Carousel needs two purpose-sized caches (center box, side trapezoids) instead of the one
+  // height-keyed cache every other theme's single Continue Reading card uses -- see
+  // LyraCarouselTheme::kCenterThumbW/kSideCoverW's comment for why sharing one cache produced
+  // near-blank covers for off-aspect-ratio art.
+  const bool isCarouselTheme =
+      static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::LYRA_CAROUSEL;
+
   int progress = 0;
   for (RecentBook& book : recentBooks) {
     // The cover grid shares one slot size; generating at any other height
@@ -178,8 +199,49 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
       continue;
     }
     if (!book.coverBmpPath.empty()) {
-      std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, thumbHeight);
-      if (!Storage.exists(coverPath.c_str())) {
+      // Self-heal a stale coverBmpPath template. Confirmed on real hardware: a book added to
+      // Recents by a different build's cover-path scheme (e.g. a "[WIDTH]x[HEIGHT]"-shaped
+      // template no CrossFade code has ever produced -- this fork's own history never contained
+      // that string) leaves a path that getCoverThumbPath's substitution -- it only knows
+      // "[HEIGHT]" -- can never fully resolve, so it looks up a filename like
+      // "thumb_[WIDTH]x400.bmp" that will never exist, on every theme, forever. The template is
+      // wrong, not merely the file missing, so re-derive it fresh every time rather than retrying
+      // a path that can't succeed -- cheap (no I/O until .load()), and guarantees this always
+      // matches what EpubReaderActivity writes on open and what generateThumbBmp below writes.
+      std::string freshTemplate;
+      if (FsHelpers::hasEpubExtension(book.path)) {
+        freshTemplate = Epub(book.path, "/.crosspoint").getThumbBmpPath();
+      } else if (FsHelpers::hasXtcExtension(book.path)) {
+        freshTemplate = Xtc(book.path, "/.crosspoint").getThumbBmpPath();
+      }
+      if (!freshTemplate.empty() && freshTemplate != book.coverBmpPath) {
+        book.coverBmpPath = freshTemplate;
+        RECENT_BOOKS.updateBook(book.path, book.title, book.author, freshTemplate);
+        // Also invalidate coverBufferStored, not just coverRendered: HomeActivity::render()
+        // restores the stored buffer (if any) BEFORE calling into the theme on every render, off
+        // whatever coverBufferStored was left at here. Leaving it true would let that restore
+        // keep re-serving the pre-fix (stale) buffer, silently suppressing the redraw this
+        // coverRendered reset was meant to force -- same class of bug as the centerIdx gate race.
+        coverRendered = false;
+        coverBufferStored = false;
+        requestUpdate();
+      }
+
+      // CrossFade: Lyra Carousel uses two exact-size thumbnails instead of the height-keyed one.
+      bool needsCenter = false;
+      bool needsSide = false;
+      bool needsLegacy = false;
+      if (isCarouselTheme) {
+        needsCenter = !Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, LyraCarouselTheme::kCenterThumbW,
+                                                                 LyraCarouselTheme::kCenterThumbH)
+                                          .c_str());
+        needsSide = !Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, LyraCarouselTheme::kSideCoverW,
+                                                               LyraCarouselTheme::kSideCoverH)
+                                        .c_str());
+      } else {
+        needsLegacy = !Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, thumbHeight).c_str());
+      }
+      if (needsCenter || needsSide || needsLegacy) {
         // If epub/txt/md, try to load the metadata for title/author and cover
         if (FsHelpers::hasReflowableBookExtension(book.path)) {
           Epub epub(book.path, "/.crosspoint");
@@ -194,13 +256,23 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
           GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
           // Without a book cache (e.g. after "Delete Book Cache") there is no cached metadata,
           // so read the cover location straight from the EPUB.
-          bool success =
-              cacheLoaded ? epub.generateThumbBmp(thumbHeight) : epub.generateThumbBmpFromSource(thumbHeight);
+          bool success = true;
+          if (isCarouselTheme) {
+            if (needsCenter) {
+              success = epub.generateThumbBmp(LyraCarouselTheme::kCenterThumbW, LyraCarouselTheme::kCenterThumbH);
+            }
+            if (needsSide) {
+              success = epub.generateThumbBmp(LyraCarouselTheme::kSideCoverW, LyraCarouselTheme::kSideCoverH) && success;
+            }
+          } else {
+            success = cacheLoaded ? epub.generateThumbBmp(thumbHeight) : epub.generateThumbBmpFromSource(thumbHeight);
+          }
           if (!success) {
             RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
             book.coverBmpPath = "";
           }
           coverRendered = false;
+          coverBufferStored = false;
           requestUpdate();
         } else if (FsHelpers::hasXtcExtension(book.path)) {
           // Handle XTC file
@@ -212,12 +284,23 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
               popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
             }
             GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-            bool success = xtc.generateThumbBmp(thumbHeight);
+            bool success = true;
+            if (isCarouselTheme) {
+              if (needsCenter)
+                success =
+                    xtc.generateThumbBmp(LyraCarouselTheme::kCenterThumbW, LyraCarouselTheme::kCenterThumbH) && success;
+              if (needsSide)
+                success =
+                    xtc.generateThumbBmp(LyraCarouselTheme::kSideCoverW, LyraCarouselTheme::kSideCoverH) && success;
+            } else {
+              success = xtc.generateThumbBmp(thumbHeight);
+            }
             if (!success) {
               RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
               book.coverBmpPath = "";
             }
             coverRendered = false;
+            coverBufferStored = false;
             requestUpdate();
           }
         }
@@ -245,7 +328,28 @@ void HomeActivity::onEnter() {
     coverGridUi = makeUniqueNoThrow<CoverGridHomeUi>(renderer);
     if (!coverGridUi) LOG_ERR("HOME", "OOM: cover grid UI; using standard home");
   }
-  loadRecentBooks(coverGridUi ? CoverGridHomeUi::MAX_BOOKS : metrics.homeRecentBooksCount);
+  // CrossFade: pinned-book row, list home only (the cover-grid home has its own fixed layout).
+  // Shown when the setting is on, a pinned book exists on the card, and the extra row provably
+  // fits above the button-hints band for the current theme (getMenuBottomEdge mirrors each
+  // theme's drawButtonMenu geometry; homePinnedRowFitBuffer is the per-theme safety margin).
+  bool pinAvailable = !coverGridUi && SETTINGS.pinBookToHome && PINNED_BOOK.hasPinned() &&
+                      Storage.exists(PINNED_BOOK.getPinnedPath().c_str());
+  if (pinAvailable) {
+    const auto& allRecent = RECENT_BOOKS.getBooks();
+    const bool anyNonMissingRecent = std::any_of(
+        allRecent.begin(), allRecent.end(), [](const RecentBook& book) { return !RecentBooksStore::isMissing(book); });
+    const int continueReadingRow = (metrics.homeContinueReadingInMenu && anyNonMissingRecent) ? 1 : 0;
+    const int totalFlatItems = 4 /* Browse, Library, Transfer, Settings */ + continueReadingRow + 1 /* Pinned */;
+    const int menuTop = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
+    const int bottomEdge = GUI.getMenuBottomEdge(renderer, menuTop, totalFlatItems);
+    // buttonHintsHeight is already 0 when hints are hidden (touch board or Hide Button Hints).
+    const int availableBottom = renderer.getScreenHeight() - metrics.buttonHintsHeight;
+    pinAvailable = (bottomEdge + metrics.homePinnedRowFitBuffer) <= availableBottom;
+  }
+  pinnedBookVisible = pinAvailable;
+
+  loadRecentBooks(coverGridUi ? CoverGridHomeUi::MAX_BOOKS : metrics.homeRecentBooksCount,
+                  pinnedBookVisible ? PINNED_BOOK.getPinnedPath() : "");
   hasContinueReading = !recentBooks.empty();
   if (coverGridUi) {
     fillCoverGridFromLibrary();
@@ -257,12 +361,14 @@ void HomeActivity::onEnter() {
                                                             : CoverGridHomeUi::SlotTab::NONE,
                        hasContinueReading);
   } else if (hasContinueReading &&
-             (SETTINGS.uiTheme == CrossPointSettings::LYRA || SETTINGS.uiTheme == CrossPointSettings::COVER_GRID)) {
+             (SETTINGS.uiTheme == CrossPointSettings::LYRA || SETTINGS.uiTheme == CrossPointSettings::COVER_GRID ||
+              // CrossFade: Classic and RoundedRaff draw a completion indicator too.
+              SETTINGS.uiTheme == CrossPointSettings::CLASSIC || SETTINGS.uiTheme == CrossPointSettings::ROUNDEDRAFF)) {
     continueReadingProgress = loadBookProgress(recentBooks.front().path);
   }
 
   const auto base = static_cast<int>(recentBooks.size());
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, slotItem());
+  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, slotItem(), pinnedBookVisible);
 
   // Trigger first update
   requestUpdate();
@@ -324,7 +430,10 @@ void HomeActivity::loop() {
       return;
     }
     const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
-    switch (indexToMenuItem(menuIndex, slotItem())) {
+    switch (indexToMenuItem(menuIndex, slotItem(), pinnedBookVisible)) {
+      case HomeMenuItem::PINNED:
+        onRecentBookSelected(PINNED_BOOK.getPinnedPath());
+        break;
       case HomeMenuItem::FILE_BROWSER:
         onFileBrowserOpen();
         break;
@@ -348,9 +457,55 @@ void HomeActivity::loop() {
     }
   };
 
-  // Cover grid home splits navigation by button group (see below); the flat
-  // next/previous cycle is for the classic list home only.
-  if (!coverGridUi) {
+  const bool isCarouselTheme =
+      static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::LYRA_CAROUSEL;
+
+  if (isCarouselTheme) {
+    // Two-level nav, this theme only: Left/Right move within whichever level selectorIndex is
+    // currently in (carousel books, or menu icons); Up/Down -- either one, since there are only
+    // two levels here, so both mean "switch level" -- cross between them, restoring each level's
+    // own last position (lastCarouselIndex/lastMenuIndex) instead of resetting to index 0.
+    // Bypasses NavNext/NavPrevious (which composite side Up/Down with front Left/Right into one
+    // axis -- see MappedInputManager::mapButton) so the two physical pairs can mean different
+    // things here. Back/Confirm are untouched, so Resume/Select on the front-left buttons behave
+    // exactly as before.
+    const int bookCount = static_cast<int>(recentBooks.size());
+    const int menuOnlyCount = menuCount - bookCount;
+
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this, bookCount, menuOnlyCount] {
+      if (selectorIndex < bookCount) {
+        selectorIndex = ButtonNavigator::nextIndex(selectorIndex, bookCount);
+      } else {
+        selectorIndex = bookCount + ButtonNavigator::nextIndex(selectorIndex - bookCount, menuOnlyCount);
+      }
+      requestUpdate();
+    });
+
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this, bookCount, menuOnlyCount] {
+      if (selectorIndex < bookCount) {
+        selectorIndex = ButtonNavigator::previousIndex(selectorIndex, bookCount);
+      } else {
+        selectorIndex = bookCount + ButtonNavigator::previousIndex(selectorIndex - bookCount, menuOnlyCount);
+      }
+      requestUpdate();
+    });
+
+    const auto switchLevel = [this, bookCount, menuOnlyCount] {
+      if (selectorIndex < bookCount) {
+        if (menuOnlyCount <= 0) return;
+        lastCarouselIndex = selectorIndex;
+        selectorIndex = bookCount + std::clamp(lastMenuIndex, 0, menuOnlyCount - 1);
+      } else {
+        if (bookCount <= 0) return;
+        lastMenuIndex = selectorIndex - bookCount;
+        selectorIndex = std::clamp(lastCarouselIndex, 0, bookCount - 1);
+      }
+      requestUpdate();
+    };
+    buttonNavigator.onPress({MappedInputManager::Button::Up, MappedInputManager::Button::Down}, switchLevel);
+  } else if (!coverGridUi) {
+    // Cover grid home splits navigation by button group (see below); the flat
+    // next/previous cycle is for the classic list home only.
     buttonNavigator.onNext([this, menuCount] {
       selectorIndex = ButtonNavigator::nextIndex(selectorIndex, menuCount);
       requestUpdate();
@@ -379,6 +534,56 @@ void HomeActivity::loop() {
   // files missing from the SD card).
   if (mappedInput.wasReleased(MappedInputManager::Button::Back) && hasContinueReading && !recentBooks.empty()) {
     onRecentBookSelected(recentBooks[0].path);
+    return;
+  }
+
+  if (isCarouselTheme) {
+    // Touch boards (X4 Pro): the carousel's covers and icon tiles sit nowhere near the
+    // metrics-driven rows the generic touch mapping below assumes, so hit-test the theme's own
+    // geometry instead. Left/Right swipes walk the carousel; a tap on a side cover centers it, a
+    // tap on the centered cover opens it, and a tap on an icon tile activates that menu entry.
+    const int bookCount = static_cast<int>(recentBooks.size());
+    const int menuOnlyCount = menuCount - bookCount;
+    const int center =
+        bookCount == 0 ? -1
+                       : (selectorIndex < bookCount ? selectorIndex : std::clamp(lastCarouselIndex, 0, bookCount - 1));
+    const auto carouselSwipe = mappedInput.wasSwipe();
+    if (center >= 0 &&
+        (carouselSwipe == MappedInputManager::SwipeDir::Left || carouselSwipe == MappedInputManager::SwipeDir::Right)) {
+      selectorIndex = carouselSwipe == MappedInputManager::SwipeDir::Left
+                          ? ButtonNavigator::nextIndex(center, bookCount)
+                          : ButtonNavigator::previousIndex(center, bookCount);
+      lastCarouselIndex = selectorIndex;
+      requestUpdate();
+      return;
+    }
+    int tx = 0;
+    int ty = 0;
+    if (mappedInput.wasScreenTapped(tx, ty)) {
+      const int book = LyraCarouselTheme::hitTestCover(
+          renderer, Rect{0, metrics.homeTopPadding, renderer.getScreenWidth(), metrics.homeCoverTileHeight}, bookCount,
+          center, tx, ty);
+      if (book >= 0) {
+        if (book == center) {
+          selectorIndex = book;
+          activateSelection();
+        } else {
+          lastCarouselIndex = book;
+          selectorIndex = book;
+          requestUpdate();
+        }
+        return;
+      }
+      const int tile = LyraCarouselTheme::hitTestMenuTile(renderer, menuOnlyCount, tx, ty);
+      if (tile >= 0) {
+        selectorIndex = bookCount + tile;
+        activateSelection();
+        return;
+      }
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      activateSelection();
+    }
     return;
   }
 
@@ -550,7 +755,8 @@ void HomeActivity::render(RenderLock&&) {
 
   GUI.drawRecentBookCover(renderer, Rect{content.x, metrics.homeTopPadding, content.width, metrics.homeCoverTileHeight},
                           recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
-                          std::bind(&HomeActivity::storeCoverBuffer, this), continueReadingProgress);
+                          std::bind(&HomeActivity::storeCoverBuffer, this),
+                          SETTINGS.showCoverProgress ? continueReadingProgress : -1);
 
   // Build menu items dynamically
   std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER),
@@ -560,6 +766,14 @@ void HomeActivity::render(RenderLock&&) {
   if (slotItem() != HomeMenuItem::NONE) {
     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
     menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
+  }
+
+  if (pinnedBookVisible) {
+    // Pinned Book's selectorIndex slot (see indexToMenuItem) sits directly above the base menu
+    // items and below Continue Reading's slot -- inserted here, before the Continue Reading insert
+    // below, so that insert pushes it to sit visually above Pinned Book.
+    menuItems.insert(menuItems.begin(), PINNED_BOOK.getPinnedTitle().c_str());
+    menuIcons.insert(menuIcons.begin(), Pin);
   }
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
@@ -578,9 +792,28 @@ void HomeActivity::render(RenderLock&&) {
       [&menuItems](int index) { return std::string(menuItems[index]); },
       [&menuIcons](int index) { return menuIcons[index]; });
 
-  const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT), tr(STR_DIR_UP),
-                                            tr(STR_DIR_DOWN));
+  // See frontLeftRightAreHorizontal()'s comment: on X4C the Left/Right-role buttons hinted here are
+  // a genuine horizontal pair (distinct from Lyra Carousel's own separate Up/Down level-switch
+  // buttons), not the vertically-oriented page-turn keys "Up"/"Down" text describes on X3/X4(Pro).
+  const bool horizontalHint = mappedInput.frontLeftRightAreHorizontal();
+  const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT),
+                                            horizontalHint ? tr(STR_DIR_LEFT) : tr(STR_DIR_UP),
+                                            horizontalHint ? tr(STR_DIR_RIGHT) : tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+
+  // Lyra Carousel only: redraw the header as the LAST thing before the frame is pushed, so it's
+  // guaranteed correct in what actually reaches the panel regardless of what the tile draw (or its
+  // store/restore cover-buffer snapshot, a raw region memcpy bypassing normal drawing) did earlier
+  // in this same pass. Reported on X4C: after scrolling to a 2-line-wrapped title, a blank bar
+  // covering part of the battery percentage appears at the top and persists across every
+  // subsequent cover (even 1-line ones) until a full refresh. The header IS already redrawn once
+  // above, before the tile -- this is a second, deliberately redundant pass specifically to rule
+  // out anything the tile's own drawing does afterward from being the last word on those rows.
+  // Scoped to Carousel only so every other theme's already-correct rendering is untouched.
+  if (static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::LYRA_CAROUSEL) {
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.homeTopPadding - metrics.topPadding},
+                   metrics.homeContinueReadingInMenu && !recentBooks.empty() ? recentBooks[0].title.c_str() : nullptr);
+  }
 
   renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
 
@@ -594,9 +827,41 @@ void HomeActivity::render(RenderLock&&) {
 
 void HomeActivity::onRecentBookSelected(const std::string& path) { activityManager.goToReader(path); }
 
-void HomeActivity::onFileBrowserOpen() { activityManager.goToFileBrowser(); }
+void HomeActivity::onFileBrowserOpen() {
+  // Grouping needs every book's series known before the first page can render correctly, and the
+  // same rebuild also pre-renders any missing cover thumbnails (see LibraryIndexRebuildActivity /
+  // LibraryIndexBuilder's coverBackfill) -- so Covers always routes through an index check first,
+  // even with SETTINGS.groupBySeries off, or covers for never-opened books would only ever appear
+  // lazily as their page happens to be scrolled to. Near-instant if nothing changed since the last
+  // build, a cancellable rebuild otherwise. Titles only needs the index for grouping (it never
+  // shows covers), so it stays gated behind groupBySeries. The stock file browser never groups
+  // and is unaffected.
+  switch (SETTINGS.fileBrowserView) {
+    case CrossPointSettings::FILE_BROWSER_COVERS:
+      activityManager.goToLibraryIndexRebuild([] { activityManager.goToCoverGridBrowser(); });
+      break;
+    case CrossPointSettings::FILE_BROWSER_TITLES:
+      if (SETTINGS.groupBySeries) {
+        activityManager.goToLibraryIndexRebuild([] { activityManager.goToLibraryList(); });
+      } else {
+        activityManager.goToLibraryList();
+      }
+      break;
+    default:
+      activityManager.goToFileBrowser();
+      break;
+  }
+}
 
-void HomeActivity::onLibraryOpen() { activityManager.goToLibrary(); }
+void HomeActivity::onLibraryOpen() {
+  // CrossFade: the Library entry can show either upstream's tabbed list or CrossFade's
+  // recent-books cover grid (Settings > Display > Library View).
+  if (SETTINGS.recentBooksView == CrossPointSettings::RECENT_BOOKS_COVERS) {
+    activityManager.goToCoverGridRecentBooks();
+  } else {
+    activityManager.goToLibrary();
+  }
+}
 
 void HomeActivity::onSettingsOpen() { activityManager.goToSettings(); }
 

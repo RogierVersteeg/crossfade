@@ -79,8 +79,10 @@ StrId feedFailureMessage() {
 }  // namespace
 
 OpdsBookBrowserActivity::OpdsBookBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                                 OpdsServer server)
-    : CatalogActivity("OpdsBookBrowser", renderer, mappedInput), server(std::move(server)) {}
+                                                 OpdsServer server, const bool hasParentActivity)
+    : CatalogActivity("OpdsBookBrowser", renderer, mappedInput),
+      server(std::move(server)),
+      hasParentActivity(hasParentActivity) {}
 
 void OpdsBookBrowserActivity::onEnter() {
   CatalogActivity::onEnter();
@@ -466,9 +468,22 @@ void OpdsBookBrowserActivity::navigateToEntry(const OpdsEntry& entry) {
   startBrowse();
 }
 
-void OpdsBookBrowserActivity::navigateBack() {
-  if (navigationHistory.empty() || mappedInput.getHeldTime() >= GO_HOME_MS) {
+void OpdsBookBrowserActivity::goBackOrHome() {
+  if (hasParentActivity) {
+    finish();
+  } else {
     onGoHome();
+  }
+}
+
+void OpdsBookBrowserActivity::navigateBack() {
+  // A long press always goes all the way Home; a plain Back at the catalog root pops to the caller.
+  if (mappedInput.getHeldTime() >= GO_HOME_MS) {
+    onGoHome();
+    return;
+  }
+  if (navigationHistory.empty()) {
+    goBackOrHome();
     return;
   }
   currentPath = navigationHistory.back();

@@ -83,6 +83,10 @@ struct ThemeMetrics {
   int homeRecentBooksCount;
   bool homeContinueReadingInMenu;
   int homeMenuTopOffset;
+  // CrossFade: extra px of headroom the pinned-book Home row's fit check (HomeActivity::onEnter)
+  // requires beyond the raw computed geometry before showing the row. 16 by default; a theme may
+  // reduce it if its real margin has been judged acceptable on-device.
+  int homePinnedRowFitBuffer;
 
   int buttonHintsHeight;
   int sideButtonHintsWidth;
@@ -147,7 +151,8 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Usb,
-  Blocks
+  Blocks,
+  Pin
 };
 
 // Default theme implementation (Classic Theme)
@@ -191,6 +196,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .homeRecentBooksCount = 1,
                                  .homeContinueReadingInMenu = false,
                                  .homeMenuTopOffset = 10,
+                                 .homePinnedRowFitBuffer = 16,
                                  .buttonHintsHeight = 40,
                                  .sideButtonHintsWidth = 30,
                                  .progressBarHeight = 16,
@@ -289,6 +295,9 @@ class BaseTheme {
   virtual void drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                               const std::function<std::string(int index)>& buttonLabel,
                               const std::function<UIIcon(int index)>& rowIcon) const;
+  // CrossFade: bottom edge of the last of `itemCount` rows drawButtonMenu would draw from `menuTop`.
+  // Keep in sync with each theme's drawButtonMenu.
+  virtual int getMenuBottomEdge(const GfxRenderer& renderer, int menuTop, int itemCount) const;
   static void drawSelectionHandle(const GfxRenderer& renderer, Rect rect, bool left);
   static void drawSelectionActions(const GfxRenderer& renderer, Rect rect, int count = 3, int firstAction = 0);
   virtual Rect drawPopup(const GfxRenderer& renderer, const char* message) const;

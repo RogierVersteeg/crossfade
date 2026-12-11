@@ -40,9 +40,12 @@
 #include "EpubReaderFootnoteSelectActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
 #include "EpubReaderUtils.h"
+#include "BookStatsActivity.h"
+#include "FinishedBooksStore.h"
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncActivity.h"
 #include "MappedInputManager.h"
+#include "PinnedBookStore.h"
 #include "ProgressMapper.h"
 #include "QrDisplayActivity.h"
 #include "ReaderActivity.h"
@@ -101,6 +104,14 @@ Rect clippingWordRect(const GfxRenderer& renderer, const int fontId, const PageL
                   block->wordYOffset(renderer, fontId, i),
               width, renderer.getLineHeight(wordFont)};
 }
+
+// CrossFade reading-stats dwell gating (see EpubReaderActivity::recordPageDwellTime). A dwell
+// longer than the idle threshold means the reader was left open (sleep, distraction), not actively
+// read; one shorter than the minimum is an accidental/instant double-turn, not a read page.
+constexpr uint32_t READING_STATS_IDLE_THRESHOLD_SECONDS = 5 * 60;
+constexpr uint32_t READING_STATS_MIN_DWELL_SECONDS = 2;
+// A session under this doesn't count as a qualifying "open" for sessionCount purposes.
+constexpr uint32_t READING_STATS_MIN_SESSION_SECONDS = 60;
 
 int clampPercent(int percent) {
   if (percent < 0) {
@@ -249,6 +260,9 @@ EpubReaderActivity::~EpubReaderActivity() {
 
   if (footnoteDepth > 0 && epub) saveLinkStack();
 
+  // CrossFade reading stats: one batched write per session, while section/epub are still alive.
+  commitReadingStatsSession();
+
   section.reset();
   CLIPPINGS.unload();
 #if CROSSPOINT_VECTOR_FONTS
@@ -303,6 +317,17 @@ bool EpubReaderActivity::loadBook() {
   });
 
   epub->setupCacheDir();
+
+  // CrossFade reading stats: session start.
+  sessionReadingSeconds = 0;
+  if (SETTINGS.shouldTrackReadingStats()) {
+    stats = BookReadingStats::load(epub->getCachePath());
+    globalStats = GlobalReadingStats::load();
+  } else {
+    stats = BookReadingStats{};
+    globalStats = GlobalReadingStats{};
+  }
+  pageShownAtMs = millis();
 
   bool progressLoaded = false;
   HalFile f;
@@ -383,6 +408,7 @@ void EpubReaderActivity::openReaderMenu() {
   const ChapterPosition position = chapterPosition();
   const int bookProgressPercent = bookPercentFor(position);
 
+  EpubReaderMenuActivity::crossfadeBookFinished = FINISHED_BOOKS.isFinished(epub->getPath());  // CrossFade
   startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
                              renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
                              bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
@@ -1387,6 +1413,20 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       launchKOReaderSync();
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::TOGGLE_FINISHED: {
+      // CrossFade: manual finished flag, same store the book context menu uses.
+      const std::string path = epub->getPath();
+      FINISHED_BOOKS.setFinished(path, !FINISHED_BOOKS.isFinished(path));
+      requestUpdate();
+      break;
+    }
+    case EpubReaderMenuActivity::MenuAction::READING_STATS: {
+      // CrossFade: refresh the time-left estimate off the current session's pace before showing it.
+      refreshEstimatedTimeLeft();
+      startActivityForResult(std::make_unique<BookStatsActivity>(renderer, mappedInput, stats),
+                             [this](const ActivityResult&) { requestUpdate(); });
+      break;
+    }
     case EpubReaderMenuActivity::MenuAction::BOOKMARKS: {
       startActivityForResult(
           std::make_unique<EpubReaderBookmarksActivity>(renderer, mappedInput, epub, epub->getPath()),
@@ -1541,7 +1581,80 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption
   }
 }
 
+void EpubReaderActivity::recordPageDwellTime(const bool isForwardTurn) {
+  if (!SETTINGS.shouldTrackReadingStats()) {
+    // Still bumped so a mid-session setting toggle doesn't read a stale timestamp as this page's
+    // dwell time -- but nothing below runs.
+    pageShownAtMs = millis();
+    return;
+  }
+
+  if (pageShownAtMs != 0UL) {
+    const unsigned long elapsedMs = millis() - pageShownAtMs;
+    const uint32_t elapsedSeconds = static_cast<uint32_t>(elapsedMs / 1000UL);
+    if (elapsedSeconds >= READING_STATS_MIN_DWELL_SECONDS && elapsedSeconds <= READING_STATS_IDLE_THRESHOLD_SECONDS) {
+      sessionReadingSeconds =
+          sessionReadingSeconds > UINT32_MAX - elapsedSeconds ? UINT32_MAX : sessionReadingSeconds + elapsedSeconds;
+      if (isForwardTurn) {
+        stats.recordForwardPageRead(elapsedSeconds);
+        stats.totalPagesTurned++;
+        globalStats.totalPagesTurned++;
+      }
+    }
+  }
+
+  pageShownAtMs = millis();
+}
+
+void EpubReaderActivity::refreshEstimatedTimeLeft() {
+  stats.estimatedTimeLeftSeconds = 0;
+  if (!epub || !section || stats.avgSecondsPerForwardPage == 0 || FINISHED_BOOKS.isFinished(epub->getPath())) {
+    return;
+  }
+
+  const size_t bookSize = epub->getBookSize();
+  const int totalPagesInSpine = section->estimatedTotalPages();
+  if (bookSize == 0 || totalPagesInSpine <= 0) {
+    return;
+  }
+
+  const size_t prevChapterSize = currentSpineIndex >= 1 ? epub->getCumulativeSpineItemSize(currentSpineIndex - 1) : 0;
+  const size_t cumulativeSize = epub->getCumulativeSpineItemSize(currentSpineIndex);
+  const size_t spineSize = cumulativeSize > prevChapterSize ? cumulativeSize - prevChapterSize : 0;
+  if (spineSize == 0) {
+    return;
+  }
+
+  // Pages left in the current chapter come from its real pagination; the rest of the book has no
+  // layout yet, so it's estimated at this chapter's own bytes-per-page density -- the same
+  // technique Epub::calculateProgress() uses for byte-weighted book progress.
+  const int pagesLeftInChapter = std::max(0, totalPagesInSpine - (section->currentPage + 1));
+  const size_t bytesAfterChapter = bookSize > cumulativeSize ? bookSize - cumulativeSize : 0;
+  const float pagesPerByte = static_cast<float>(totalPagesInSpine) / static_cast<float>(spineSize);
+  const float remainingPages =
+      static_cast<float>(pagesLeftInChapter) + static_cast<float>(bytesAfterChapter) * pagesPerByte;
+
+  const float estimatedSeconds = remainingPages * static_cast<float>(stats.avgSecondsPerForwardPage);
+  stats.estimatedTimeLeftSeconds = static_cast<uint32_t>(std::min(estimatedSeconds, static_cast<float>(UINT32_MAX)));
+}
+
+void EpubReaderActivity::commitReadingStatsSession() {
+  if (!SETTINGS.shouldTrackReadingStats() || !epub) return;
+  recordPageDwellTime(/*isForwardTurn=*/false);
+  if (sessionReadingSeconds >= READING_STATS_MIN_SESSION_SECONDS) {
+    stats.sessionCount++;
+    globalStats.totalSessions++;
+    stats.totalReadingSeconds += sessionReadingSeconds;
+    globalStats.totalReadingSeconds += sessionReadingSeconds;
+  }
+  refreshEstimatedTimeLeft();
+  stats.save(epub->getCachePath());
+  globalStats.save();
+  sessionReadingSeconds = 0;
+}
+
 bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
+  recordPageDwellTime(isForwardTurn);
   if (!section) return false;
   // A "Bluetooth failed" note has been read: the page this turn paints shows the title again.
   bleturner::acknowledgeLinkNote();
@@ -3266,6 +3379,7 @@ void EpubReaderActivity::applyReaderTextSettings() {
 // two entries that have their own tool (chapters -> Contents, text -> Text).
 void EpubReaderActivity::buildMoreActions() {
   using MA = EpubReaderMenuActivity::MenuAction;
+  EpubReaderMenuActivity::crossfadeBookFinished = epub && FINISHED_BOOKS.isFinished(epub->getPath());  // CrossFade
   EpubReaderMenuActivity::buildMenuItems(moreItems, !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
                                          CLIPPINGS.hasClippings());
   moreItems.erase(std::remove_if(moreItems.begin(), moreItems.end(),

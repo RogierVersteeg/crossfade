@@ -79,6 +79,11 @@ class Epub {
   bool generateThumbBmp(int height) const;
   // Locate the cover without building spine, TOC, or reading caches.
   bool generateThumbBmpFromSource(int height);
+  // ---- CrossFade additions (implemented in EpubCrossFade.cpp) ----
+  // Exact-size, letterbox-contained thumbnail (cover grid cells). Works without a loaded cache.
+  std::string getThumbBmpPath(int width, int height) const;
+  bool generateThumbBmp(int width, int height);
+  // ---- end CrossFade additions ----
   uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr,
                                    bool trailingNullByte = false) const;
   bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize,

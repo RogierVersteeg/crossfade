@@ -135,6 +135,11 @@ bool MappedInputManager::isNavDirectionSwapped() const {
          (orientation == GfxRenderer::PortraitInverted || orientation == GfxRenderer::LandscapeCounterClockwise);
 }
 
+// CrossFade: true where the front Left/Right role is a genuine horizontal pair (X4C).
+bool MappedInputManager::frontLeftRightAreHorizontal() const {
+  return BoardConfig::ACTIVE.inputStyle == BoardConfig::InputStyle::DigitalButtons;
+}
+
 bool MappedInputManager::areSidePageButtonsSwapped() const {
   switch (renderer.getOrientation()) {
     case GfxRenderer::Portrait:

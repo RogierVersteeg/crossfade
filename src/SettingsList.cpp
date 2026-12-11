@@ -225,6 +225,33 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_MOVE_FINISHED_TO_READ, &CrossPointSettings::moveFinishedToReadFolder,
                            "moveFinishedToReadFolder", StrId::STR_CAT_SYSTEM));
 
+  // ---- CrossFade settings (keep together: one block to carry across upstream updates) ----
+  emit(SettingInfo::Enum(StrId::STR_FILE_BROWSER_VIEW, &CrossPointSettings::fileBrowserView,
+                         {StrId::STR_FILE_BROWSER_VIEW_FILES, StrId::STR_FILE_BROWSER_VIEW_COVERS,
+                          StrId::STR_FILE_BROWSER_VIEW_TITLES},
+                         "fileBrowserView", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Enum(StrId::STR_RECENT_BOOKS_VIEW, &CrossPointSettings::recentBooksView,
+                         {StrId::STR_FILE_BROWSER_VIEW_LIST, StrId::STR_FILE_BROWSER_VIEW_COVERS}, "recentBooksView",
+                         StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Toggle(StrId::STR_GROUP_BY_SERIES, &CrossPointSettings::groupBySeries, "groupBySeries",
+                           StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Toggle(StrId::STR_BROWSE_BOOKS_START_IN_SERIES, &CrossPointSettings::browseBooksStartInSeries,
+                           "browseBooksStartInSeries", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Enum(StrId::STR_COVER_GRID_DIRECTION, &CrossPointSettings::coverGridDirection,
+                         {StrId::STR_COVER_GRID_DIRECTION_VERTICAL, StrId::STR_COVER_GRID_DIRECTION_HORIZONTAL},
+                         "coverGridDirection", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Toggle(StrId::STR_SHOW_COVER_PROGRESS, &CrossPointSettings::showCoverProgress, "showCoverProgress",
+                           StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Toggle(StrId::STR_HIDE_BUTTON_HINTS, &CrossPointSettings::hideButtonHints, "hideButtonHints",
+                           StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::String(StrId::STR_DEVICE_NAME, &SETTINGS.deviceName[0], sizeof(SETTINGS.deviceName), "deviceName",
+                           StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Toggle(StrId::STR_PIN_BOOK_TO_HOME, &CrossPointSettings::pinBookToHome, "pinBookToHome",
+                           StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Toggle(StrId::STR_TRACK_READING_STATS, &CrossPointSettings::trackReadingStats, "trackReadingStats",
+                           StrId::STR_CAT_SYSTEM));
+  // ---- end CrossFade settings ----
+
   // OPDS download folder: persisted + web-exposed, but category-less so it
   // is hidden from the on-device Settings screen (edited via OPDS UI).
   emit(SettingInfo::String(StrId::STR_OPDS_DOWNLOAD_FOLDER, &SETTINGS.opdsDownloadFolder[0],
