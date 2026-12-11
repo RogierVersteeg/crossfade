@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "BookmarkSync.h"
+#include "CrossPointSettings.h"
 #include "ReadingSessionLog.h"
 #include "SyncRequest.h"
 #include "clippings/ClippingSync.h"
@@ -82,5 +83,9 @@ syncEngine::Pull syncEngine::pull(const std::string& bookPath, const bool smartS
 }
 
 KOReaderSyncClient::Error syncEngine::push(const KOReaderProgress& progress) {
-  return KOReaderSyncClient::updateProgress(progress);
+  // CrossFade: report the user-configurable device name unless the caller already set one.
+  if (!progress.device.empty()) return KOReaderSyncClient::updateProgress(progress);
+  KOReaderProgress named = progress;
+  named.device = SETTINGS.getEffectiveDeviceName();
+  return KOReaderSyncClient::updateProgress(named);
 }

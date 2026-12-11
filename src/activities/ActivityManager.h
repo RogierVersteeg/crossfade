@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,7 +19,7 @@
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
 
-enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
+enum class HomeMenuItem { NONE, PINNED, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
 
 /**
  * ActivityManager
@@ -91,6 +92,16 @@ class ActivityManager {
   void goToSettings(SettingsSection openSection = SettingsSection::End);
   void goToFileBrowser(std::string path = {});
   void goToLibrary();
+  void goToCoverGridBrowser();
+  void goToLibraryList();
+  // Auto-triggered library index rebuild: no confirm dialog, starts straight into building, and
+  // calls `onDone` on any terminal outcome (success/up-to-date/cancelled/failed) instead of
+  // finishing back through the normal activity-result path -- callers that only care about
+  // reaching a destination screen once the index is current, not about the rebuild UI itself.
+  // Settings > System > Rebuild Library Index action does not use this -- it starts
+  // LibraryIndexRebuildActivity directly via startActivityForResult instead.
+  void goToLibraryIndexRebuild(std::function<void()> onDone);
+  void goToCoverGridRecentBooks();
   void goToBrowser();
   void goToPlugins();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);

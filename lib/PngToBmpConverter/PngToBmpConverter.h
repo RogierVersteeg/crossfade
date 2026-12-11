@@ -10,5 +10,7 @@ class PngToBmpConverter {
 
  public:
   static bool pngFileToBmpStream(HalFile& pngFile, Print& bmpOut, bool crop = true, bool originalThresholds = false);
-  static bool pngFileTo1BitBmpStreamWithSize(HalFile& pngFile, Print& bmpOut, int targetMaxWidth, int targetMaxHeight);
+  // CrossFade: crop=false letterbox-contains the image inside the target box instead of cover-cropping.
+  static bool pngFileTo1BitBmpStreamWithSize(HalFile& pngFile, Print& bmpOut, int targetMaxWidth, int targetMaxHeight,
+                                             bool crop = true);
 };

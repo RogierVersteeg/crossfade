@@ -24,12 +24,15 @@
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
+#include "home/CoverGridBrowserActivity.h"
+#include "home/TitlesListActivity.h"
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
 #include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
+#include "settings/LibraryIndexRebuildActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsListActivity.h"
 #include "util/BmpViewerActivity.h"
@@ -321,6 +324,24 @@ void ActivityManager::goToLibrary() {
     return;
   }
   replaceActivity(std::move(activity));
+}
+
+void ActivityManager::goToCoverGridBrowser() {
+  replaceActivity(
+      std::make_unique<CoverGridBrowserActivity>(renderer, mappedInput, CoverGridBrowserActivity::Source::Library));
+}
+
+void ActivityManager::goToLibraryList() {
+  replaceActivity(std::make_unique<TitlesListActivity>(renderer, mappedInput));
+}
+
+void ActivityManager::goToLibraryIndexRebuild(std::function<void()> onDone) {
+  replaceActivity(std::make_unique<LibraryIndexRebuildActivity>(renderer, mappedInput, std::move(onDone)));
+}
+
+void ActivityManager::goToCoverGridRecentBooks() {
+  replaceActivity(
+      std::make_unique<CoverGridBrowserActivity>(renderer, mappedInput, CoverGridBrowserActivity::Source::RecentBooks));
 }
 
 void ActivityManager::goToBrowser() {

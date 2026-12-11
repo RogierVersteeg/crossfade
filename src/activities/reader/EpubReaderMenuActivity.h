@@ -30,7 +30,10 @@ class EpubReaderMenuActivity final : public UiListActivity {
     GO_HOME,
     SYNC,
     DELETE_CACHE,
-    DICTIONARY
+    DICTIONARY,
+    // CrossFade
+    TOGGLE_FINISHED,
+    READING_STATS
   };
 
   struct MenuItem {
@@ -38,6 +41,8 @@ class EpubReaderMenuActivity final : public UiListActivity {
     StrId labelId;
   };
 
+  // CrossFade: set by the reader before the menu is built, so the finished row shows the right label.
+  static inline bool crossfadeBookFinished = false;
   static void toggleBluetooth();
   static void buildMenuItems(std::vector<MenuItem>& items, bool hasFootnotes, bool hasBookmarks, bool hasClippings);
 
@@ -57,7 +62,7 @@ class EpubReaderMenuActivity final : public UiListActivity {
   // fixed-capacity array avoids any heap allocation for the row list. Labels
   // are set once in the constructor (buildMenuRowItems()); buildScreen()
   // only refreshes rows whose values reflect live state.
-  static constexpr size_t MAX_MENU_ITEMS = 19;
+  static constexpr size_t MAX_MENU_ITEMS = 21;
   freeink::ui::ListItem menuRowItems[MAX_MENU_ITEMS]{};
   void buildMenuRowItems();
 

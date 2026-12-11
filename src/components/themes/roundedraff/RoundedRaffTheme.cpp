@@ -55,7 +55,8 @@ void RoundedRaffTheme::drawHeader(const GfxRenderer& renderer, Rect rect, const 
 
 void RoundedRaffTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                                            const int selectorIndex, bool& coverRendered, bool& coverBufferStored,
-                                           bool& bufferRestored, std::function<bool()> storeCoverBuffer, int) const {
+                                           bool& bufferRestored, std::function<bool()> storeCoverBuffer,
+                                           const int progress) const {
   const int tileWidth = rect.width - 2 * RoundedRaffMetrics::values.contentSidePadding;
   const int tileHeight = rect.height;
   const int tileY = rect.y;
@@ -128,6 +129,23 @@ void RoundedRaffTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, con
     renderer.fillRoundedRect(tileX, imgY + RoundedRaffMetrics::values.homeCoverHeight, tileWidth,
                              tileHeight - (imgY - tileY + RoundedRaffMetrics::values.homeCoverHeight), kRowRadius,
                              false, false, true, true, Color::LightGray);
+
+    if (progress >= 0) {
+      const float progressPercent = static_cast<float>(progress);
+      // Drawn in the gap the corner-rounding fill above already reserves below the cover --
+      // centered in it, never touching coverWidth/homeCoverHeight themselves.
+      constexpr int kBarHeight = 4;
+      const int bottomGapY = imgY + RoundedRaffMetrics::values.homeCoverHeight;
+      const int bottomGapHeight = (tileY + tileHeight) - bottomGapY;
+      const int barY = bottomGapY + std::max(0, (bottomGapHeight - kBarHeight) / 2);
+      const int barX = tileX + (tileWidth - coverWidth) / 2;
+      const float clamped = std::clamp(progressPercent, 0.0f, 100.0f);
+      const int filledWidth = std::clamp(static_cast<int>((clamped / 100.0f) * coverWidth), 0, coverWidth);
+      renderer.fillRectDither(barX, barY, coverWidth, kBarHeight, Color::LightGray);
+      if (filledWidth > 0) {
+        renderer.fillRect(barX, barY, filledWidth, kBarHeight, true);
+      }
+    }
   } else {
     renderer.fillRoundedRect(tileX, tileY, tileWidth, tileHeight, kRowRadius, Color::LightGray);
     renderer.drawCenteredText(kTitleFontId, rect.y + rect.height / 2 - renderer.getLineHeight(kTitleFontId) / 2,
@@ -176,6 +194,16 @@ void RoundedRaffTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int butt
   }
 
   drawScrollBar(renderer, rect, buttonCount, pageStartIndex, pageItems);
+}
+
+int RoundedRaffTheme::getMenuBottomEdge(const GfxRenderer& renderer, const int menuTop, const int itemCount) const {
+  if (itemCount <= 0) return menuTop;
+  // Mirrors drawButtonMenu's rowHeight/rowStep formula above -- rowHeight is font-driven (the
+  // title font's real line height, not a fixed metrics constant), so this must call the same
+  // renderer.getLineHeight() rather than approximate it.
+  const int rowHeight = renderer.getLineHeight(kTitleFontId) + 20;  // 10px top + 10px bottom
+  const int rowStep = rowHeight + kSelectableRowGap;
+  return menuTop + (itemCount - 1) * rowStep + rowHeight;
 }
 
 void RoundedRaffTheme::drawTextField(const GfxRenderer& renderer, Rect rect, const int textWidth, bool cursorMode,

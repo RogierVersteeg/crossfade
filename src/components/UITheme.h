@@ -47,9 +47,16 @@ class UITheme {
   void reload();
   void setTheme(CrossPointSettings::UI_THEME type);
   static std::string getCoverThumbPath(std::string coverBmpPath, int coverHeight);
+  // Resolves against the same "[HEIGHT]" template slot, but substitutes "WIDTHxHEIGHT" --
+  // matching the filename Epub/Xtc::getThumbBmpPath(width, height) and generateThumbBmp(width,
+  // height) write (see their own comments), so callers that need an exact-box (letterbox
+  // -contained) thumbnail look up the same path those generate.
+  static std::string getCoverThumbPath(std::string coverBmpPath, int width, int height);
   static UIIcon getFileIcon(const std::string& filename);
   static int getStatusBarHeight();
   static int getProgressBarHeight();
+  // CrossFade: "<currentPage>/<totalPages>" overlay in the bottom-right corner (1-based; no-op for one page).
+  static void drawPageIndicator(const GfxRenderer& renderer, int bottomInset, int currentPage, int totalPages);
   static int getReaderStatusBarHeight();
   // The board's statusBarOffsetY for the current orientation. The drop is tuned
   // for the panel's bottom edge; an edge with a smaller inset gets less, so the
