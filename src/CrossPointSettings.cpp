@@ -433,6 +433,8 @@ int CrossPointSettings::getReaderFontId(const uint8_t pointSize) const {
   const uint8_t pt =
       snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES), pointSize);
   switch (pt) {
+    case 10:
+      return NOTOSANS_10_FONT_ID;
     case 12:
       return NOTOSANS_12_FONT_ID;
     case 16:
