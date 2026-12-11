@@ -106,6 +106,12 @@ void SettingsListActivity::drawChrome() {
   const auto& metrics = UITheme::getInstance().getMetrics();
   // Version rides in the header's trailing label slot: the footer position
   // conflicts with button hints on non-touch devices.
+  // CrossFade: the on-screen label drops the "-dev-<branch>-<sha>" suffix and reads "CrossFade <version>";
+  // CROSSPOINT_VERSION itself keeps its full form for logs, crash reports and the User-Agent.
+  const std::string fullVersion = CROSSPOINT_VERSION;
+  const size_t devSuffixPos = fullVersion.find("-dev");
+  const std::string versionDisplay =
+      "CrossFade " + (devSuffixPos != std::string::npos ? fullVersion.substr(0, devSuffixPos) : fullVersion);
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
-                 tr(STR_SETTINGS_TITLE), CROSSPOINT_VERSION);
+                 tr(STR_SETTINGS_TITLE), versionDisplay.c_str());
 }
