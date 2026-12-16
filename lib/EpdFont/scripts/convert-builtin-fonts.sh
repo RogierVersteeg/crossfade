@@ -5,7 +5,8 @@ set -e
 cd "$(dirname "$0")"
 
 READER_FONT_STYLES=("Regular" "Italic" "Bold" "BoldItalic")
-NOTOSANS_FONT_SIZES=(12 14 16 18)
+# CrossFade: 10pt is built with the same hinting as the other sizes, so thin strokes stay solid.
+NOTOSANS_FONT_SIZES=(10 12 14 16 18)
 
 for size in ${NOTOSANS_FONT_SIZES[@]}; do
   for style in ${READER_FONT_STYLES[@]}; do
